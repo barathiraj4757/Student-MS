@@ -1,0 +1,19 @@
+# Starts MongoDB on this computer for development.
+#   1. cp .env.example .env   and change every CHANGE_ME
+#   2. docker compose up -d
+# The port is bound to 127.0.0.1 so other computers on the network can't reach it.
+services:
+  mongodb:
+    image: mongo:7
+    container_name: sms-mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-sms_root}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo_data:/data/db
+
+volumes:
+  mongo_data:

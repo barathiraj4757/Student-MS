@@ -1,0 +1,21 @@
+{
+  "name": "student-management-system",
+  "version": "4.0.0",
+  "private": true,
+  "description": "Student Management System with OWASP Top 10 controls. Stack: HTML/CSS/JS, Node.js, MongoDB.",
+  "type": "module",
+  "main": "server.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test:security": "node tests/security-test.js",
+    "test:store": "node tests/store-contract.js",
+    "audit": "npm audit"
+  },
+  "dependencies": {
+    "mongodb": "^6.9.0"
+  }
+}
