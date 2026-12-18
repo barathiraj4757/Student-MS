@@ -86,14 +86,23 @@ function serveStatic(req, res) {
 /* ---------- API pipeline ---------- */
 async function handleApi(req, res, url) {
   const ip = clientIp(req);
-  const limit = apiLimiter.hit(ip);
-  if (!limit.allowed) { res.setHeader('Retry-After', String(limit.retryAfterSec)); return sendJson(res, 429, { error: 'Too many requests. Slow down and try again shortly.' }); }
 
   const match = routes.map(r => ({ r, m: r.re.exec(url.pathname) })).filter(x => x.m);
   if (!match.length) return sendJson(res, 404, { error: 'Not found.' });
   const found = match.find(x => x.r.method === req.method);
   if (!found) { res.setHeader('Allow', [...new Set(match.map(x => x.r.method))].join(', ')); return sendJson(res, 405, { error: 'Method not allowed.' }); }
   const { r, m } = found;
+
+  // Authenticated users behind the same NAT/proxy must not consume one shared
+  // API quota. Anonymous/public requests remain limited by IP.
+  let apiKey = `ip:${ip}`;
+  if (!r.public) {
+    const sid = parseCookies(req.headers.cookie)[COOKIE_NAME];
+    const session = getSession(sid);
+    if (session && !session.expired) apiKey = `session:${sid}`;
+  }
+  const limit = apiLimiter.hit(apiKey);
+  if (!limit.allowed) { res.setHeader('Retry-After', String(limit.retryAfterSec)); return sendJson(res, 429, { error: 'Too many requests. Slow down and try again shortly.' }); }
   const params = Object.fromEntries(r.keys.map((k, i) => [k, m[i + 1]]));
 
   // Body: JSON only, size-limited.
