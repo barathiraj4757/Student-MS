@@ -4,7 +4,7 @@
 // so a request can't smuggle in operators such as {"$ne": null} or {"$set": ...}.
 import { USER_FIELDS, STUDENT_FIELDS, COURSE_FIELDS, pick, escapeRegex } from './fields.js';
 
-const P = { projection: { _id: 0 } }; // never return MongoDB's internal _id
+const P = { projection: { _id: 0, _enrolled: 0 } }; // never return MongoDB internals
 
 export async function create(cfg) {
   let mod;
@@ -57,11 +57,18 @@ export async function create(cfg) {
         C.courses.createIndex({ id: 1 }, { unique: true }), C.courses.createIndex({ code: 1 }, { unique: true }),
         C.audit.createIndex({ ts: -1 })
       ]);
+      const counts = await C.students.aggregate([{ $group: { _id: '$courseId', n: { $sum: 1 } } }]).toArray();
+      const byCourse = new Map(counts.map(r => [r._id, r.n]));
+      await C.courses.updateMany({}, { $set: { _enrolled: 0 } });
+      const courses = await C.courses.find({}, { projection: { id: 1 } }).toArray();
+      if (courses.length) await C.courses.bulkWrite(courses.map(c => ({
+        updateOne: { filter: { id: c.id }, update: { $set: { _enrolled: byCourse.get(c.id) || 0 } } }
+      })));
     },
     async close() { await client.close(); },
     async isEmpty() { return (await C.users.countDocuments({}, { limit: 1 })) === 0; },
     async seed(s) {
-      await C.courses.insertMany(s.courses.map(x => ({ ...x })));
+      await C.courses.insertMany(s.courses.map(x => ({ ...x, _enrolled: s.students.filter(st => st.courseId === x.id).length })));
       await C.students.insertMany(s.students.map(x => ({ ...x })));
       await C.users.insertMany(s.users.map(x => ({ ...x })));
       await this.settings.set(s.settings);
@@ -93,9 +100,48 @@ export async function create(cfg) {
       countsByCourse: async () => Object.fromEntries((await C.students.aggregate([{ $group: { _id: '$courseId', n: { $sum: 1 } } }]).toArray()).map(r => [r._id, r.n])),
       emailTaken: (email, exceptId = null) => taken('students', 'email', email, exceptId),
       rollTaken: (roll, exceptId = null) => taken('students', 'roll', roll, exceptId),
-      create: s => insert('students', STUDENT_FIELDS, s),
-      update: (id, patch) => update('students', STUDENT_FIELDS, id, patch),
-      remove: async id => { await C.students.deleteOne({ id: Number(id) }); }
+      create: async s => {
+        const courseId = Number(s.courseId);
+        const reserved = await C.courses.findOneAndUpdate(
+          { id: courseId, $expr: { $lt: [{ $ifNull: ['$_enrolled', 0] }, '$seats'] } },
+          { $inc: { _enrolled: 1 } },
+          { returnDocument: 'after' }
+        );
+        if (!reserved) {
+          const e = new Error('Course is full'); e.code = 'COURSE_FULL'; throw e;
+        }
+        try { return await insert('students', STUDENT_FIELDS, s); }
+        catch (e) { await C.courses.updateOne({ id: courseId }, { $inc: { _enrolled: -1 } }); throw e; }
+      },
+      update: async (id, patch) => {
+        const existing = await one('students', id);
+        const set = pick(patch, STUDENT_FIELDS);
+        const newCourseId = set.courseId === undefined ? existing.courseId : Number(set.courseId);
+        if (existing && Number(existing.courseId) !== newCourseId) {
+          const reserved = await C.courses.findOneAndUpdate(
+            { id: newCourseId, $expr: { $lt: [{ $ifNull: ['$_enrolled', 0] }, '$seats'] } },
+            { $inc: { _enrolled: 1 } },
+            { returnDocument: 'after' }
+          );
+          if (!reserved) {
+            const e = new Error('Course is full'); e.code = 'COURSE_FULL'; throw e;
+          }
+          try {
+            await C.students.updateOne({ id: Number(id) }, { $set: set });
+            await C.courses.updateOne({ id: Number(existing.courseId) }, { $inc: { _enrolled: -1 } });
+          } catch (e) {
+            await C.courses.updateOne({ id: newCourseId }, { $inc: { _enrolled: -1 } });
+            throw e;
+          }
+          return one('students', id);
+        }
+        return update('students', STUDENT_FIELDS, id, patch);
+      },
+      remove: async id => {
+        const student = await one('students', id);
+        if (student) await C.courses.updateOne({ id: Number(student.courseId) }, { $inc: { _enrolled: -1 } });
+        await C.students.deleteOne({ id: Number(id) });
+      }
     },
 
     courses: {

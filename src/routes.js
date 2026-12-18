@@ -149,7 +149,12 @@ async function validateStudent(input, existing) {
   const c = await store.courses.byId(input.courseId);
   const fields = {};
   if (!c) fields.courseId = 'Choose a course from the list.';
-  else if (input.year > c.years) fields.year = `${c.code} runs for ${c.years} years.`;
+  else {
+    if (input.year > c.years) fields.year = `${c.code} runs for ${c.years} years.`;
+    const enrolled = await store.students.byCourse(c.id);
+    const occupied = enrolled.filter(s => s.id !== existing?.id).length;
+    if (occupied >= c.seats) fields.courseId = `${c.code} has no seats available (${c.seats} ${c.seats === 1 ? 'seat' : 'seats'}).`;
+  }
   if (await store.students.emailTaken(input.email, existing?.id)) fields.email = 'Another student already uses this email.';
   if (input.roll && await store.students.rollTaken(input.roll, existing?.id)) fields.roll = 'This roll number is taken.';
   if (Object.keys(fields).length) throw fieldError(fields);
@@ -160,7 +165,13 @@ async function validateStudent(input, existing) {
 route('POST', '/api/students', ROLES.ANY, async ({ body, user, ip }) => {
   const input = await validateStudent(check(body, schemas.student));
   const now = new Date().toISOString();
-  const student = await store.students.create({ ...input, createdAt: now, updatedAt: now, createdBy: user.email, updatedBy: null });
+  let student;
+  try {
+    student = await store.students.create({ ...input, createdAt: now, updatedAt: now, createdBy: user.email, updatedBy: null });
+  } catch (e) {
+    if (e.code === 'COURSE_FULL') throw fieldError({ courseId: 'This course has no seats available.' });
+    throw e;
+  }
   audit('student_create', { user, ip, target: `student:${student.id} ${student.roll}` });
   return { student };
 }, { status: 201 });
@@ -168,7 +179,13 @@ route('POST', '/api/students', ROLES.ANY, async ({ body, user, ip }) => {
 route('PUT', '/api/students/:id', ROLES.ANY, async ({ body, params, user, ip }) => {
   const s = found(await store.students.byId(parseId(params.id)), 'Student');
   const input = await validateStudent(check(body, schemas.student), s);
-  const student = await store.students.update(s.id, { ...input, updatedAt: new Date().toISOString(), updatedBy: user.email });
+  let student;
+  try {
+    student = await store.students.update(s.id, { ...input, updatedAt: new Date().toISOString(), updatedBy: user.email });
+  } catch (e) {
+    if (e.code === 'COURSE_FULL') throw fieldError({ courseId: 'This course has no seats available.' });
+    throw e;
+  }
   audit('student_update', { user, ip, target: `student:${s.id} ${student.roll}` });
   return { student };
 });

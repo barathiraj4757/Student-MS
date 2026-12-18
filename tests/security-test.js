@@ -132,6 +132,11 @@ try {
   check('A03', 'Unknown fields are rejected (no mass assignment)', mass.status === 422 && !!mass.json?.fields?.isAdmin);
   const typeConf = await admin.req('POST', '/api/students', { ...valid, courseId: { $gt: 0 } });
   check('A03', 'Objects in place of values are rejected (NoSQL-style injection)', typeConf.status === 422);
+  const oneSeatCourse = await admin.req('POST', '/api/courses', { code: 'ONE-SEAT', name: 'One Seat Course', dept: 'Test', years: 1, seats: 1, fee: 0 });
+  const courseId = oneSeatCourse.json?.course?.id;
+  const firstSeat = courseId ? await admin.req('POST', '/api/students', { ...valid, email: 'seat.one@student.college.edu', courseId }) : { status: 0 };
+  const secondSeat = courseId ? await admin.req('POST', '/api/students', { ...valid, email: 'seat.two@student.college.edu', courseId }) : { status: 0 };
+  check('A04', 'A one-seat course rejects a second student', oneSeatCourse.status === 201 && firstSeat.status === 201 && secondSeat.status === 422 && !!secondSeat.json?.fields?.courseId);
   const created = await admin.req('POST', '/api/students', { ...valid, email: '=HYPERLINK("http://evil")@x.co', address: '<img src=x onerror=alert(1)>' });
   check('A03', 'Valid student is created', created.status === 201, created.text);
   const csv = await admin.req('GET', '/api/reports/students.csv');
